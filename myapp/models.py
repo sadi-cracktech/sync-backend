@@ -21,6 +21,7 @@ class Annotation(models.Model):
         ("blue", "Blue"),
         ("pink", "Pink"),
         ("purple", "Purple"),
+        ("none", "None"),
     )
 
     # Core identification (UUID is removed)
