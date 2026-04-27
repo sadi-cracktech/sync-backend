@@ -46,7 +46,7 @@ class AnnotationSyncView(APIView):
             try:
                 # Convert string from URL to integer
                 client_time_int = int(client_timestamp)
-                queryset = queryset.filter(timestamp__gte=client_time_int)
+                queryset = queryset.filter(timestamp__gt=client_time_int)
             except ValueError:
                 return Response(
                     {"error": "Timestamp must be a valid integer."},
