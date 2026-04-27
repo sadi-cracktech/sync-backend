@@ -1,16 +1,21 @@
+import logging
 import time
-from django.db.models import Max
+
 from django.db import transaction
-from rest_framework.views import APIView
-from rest_framework.response import Response
+from django.db.models import Max
 from rest_framework import status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
 from .models import Annotation
 from .serializers import AnnotationSerializer
+
+logger = logging.getLogger(__name__)
 
 
 class AnnotationSyncView(APIView):
     def get_latest_timestamp(self, book_id):
-        # Finds the highest timestamp in the database for this specific book
+        """Return the highest timestamp in the database for this specific book."""
         if not book_id:
             return 0
         return (
@@ -50,6 +55,13 @@ class AnnotationSyncView(APIView):
 
         serializer = AnnotationSerializer(queryset, many=True)
 
+        logger.debug(
+            "GET: book=%s, since=%s, returned=%d",
+            book_id,
+            client_timestamp or "all",
+            len(serializer.data),
+        )
+
         return Response(
             {"timestamp": self.get_latest_timestamp(book_id), "data": serializer.data}
         )
@@ -65,9 +77,9 @@ class AnnotationSyncView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # --- THE FIX: DEDUPLICATE THE INCOMING PAYLOAD ---
+        # --- DEDUPLICATE THE INCOMING PAYLOAD ---
+        # If there are duplicate CFIs in the payload, keep the last one.
         unique_annotations_map = {}
-        incoming_cfis = []
 
         for item in annotations_data:
             if "cfi" not in item:
@@ -78,35 +90,60 @@ class AnnotationSyncView(APIView):
 
             item["book_id"] = book_id
             cfi_string = str(item["cfi"])
-
-            # If there are duplicate CFIs in the payload, this simply keeps the last one
             unique_annotations_map[cfi_string] = item
-            incoming_cfis.append(cfi_string)
 
-        # 2. Fetch existing records by CFI
+        # Fetch existing records by CFI in a single query
         existing_qs = Annotation.objects.filter(
             book_id=book_id, cfi__in=unique_annotations_map.keys()
         )
         existing_map = {str(obj.cfi): obj for obj in existing_qs}
 
-        # 3. Generate ONE timestamp for this entire batch of updates
+        # Generate ONE timestamp for this entire batch of updates
         sync_timestamp = int(time.time() * 1000)
 
-        # 4. Iterate through our CLEANED dictionary instead of the raw list
-        for item_cfi, item in unique_annotations_map.items():
+        # Separate into create vs. update lists for bulk operations
+        to_create = []
+        to_update = []
+        update_fields = {"text", "note", "type", "color"}
 
+        for item_cfi, item in unique_annotations_map.items():
             if item_cfi in existing_map:
                 # CFI exists -> UPDATE
                 instance = existing_map[item_cfi]
-                serializer = AnnotationSerializer(instance, data=item, partial=True)
+                for field in update_fields:
+                    if field in item:
+                        setattr(instance, field, item[field])
+                instance.timestamp = sync_timestamp
+                to_update.append(instance)
             else:
                 # CFI does not exist -> CREATE
-                serializer = AnnotationSerializer(data=item)
+                to_create.append(
+                    Annotation(
+                        book_id=book_id,
+                        cfi=item_cfi,
+                        text=item.get("text", ""),
+                        note=item.get("note"),
+                        type=item.get("type", "highlight"),
+                        color=item.get("color", "yellow"),
+                        timestamp=sync_timestamp,
+                    )
+                )
 
-            serializer.is_valid(raise_exception=True)
-            serializer.save(timestamp=sync_timestamp)
+        if to_create:
+            Annotation.objects.bulk_create(to_create)
+        if to_update:
+            Annotation.objects.bulk_update(
+                to_update, list(update_fields | {"timestamp"})
+            )
 
-        # 5. Fetch the completely updated list for this book
+        logger.info(
+            "SYNC: book=%s, created=%d, updated=%d",
+            book_id,
+            len(to_create),
+            len(to_update),
+        )
+
+        # Fetch the completely updated list for this book
         all_annotations = Annotation.objects.filter(book_id=book_id)
         all_serializer = AnnotationSerializer(all_annotations, many=True)
 

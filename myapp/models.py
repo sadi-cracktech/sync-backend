@@ -38,9 +38,10 @@ class Annotation(models.Model):
     timestamp = models.BigIntegerField(db_index=True, default=get_current_timestamp)
 
     class Meta:
-        # This tells PostgreSQL: "A specific CFI inside a specific Book can only exist once."
+        # A specific CFI inside a specific Book can only exist once.
         # This replaces the need for a UUID!
         unique_together = ("book_id", "cfi")
+        ordering = ["-timestamp"]
 
     def __str__(self):
         return f"{self.type.title()} - {self.book_id} - {self.cfi} (t:{self.timestamp})"
